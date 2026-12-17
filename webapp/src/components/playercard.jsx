@@ -1,3 +1,4 @@
+import { memo } from "react";
 import MaskedIcon from "./maskedicon";
 import { playerColors, teamEnum } from "../utilities/utilities";
 
@@ -179,4 +180,13 @@ const PlayerCard = ({ playerData, isOnRightSide }) => {
   );
 };
 
-export default PlayerCard;
+// Position and view angle change every frame but are not on the card: compare
+// only what it shows, so ten cards are not rebuilt 30 times a second.
+const CARD_FIELDS = ["m_name", "m_color", "m_is_dead", "m_steam_id", "m_money", "m_health",
+  "m_armor", "m_has_helmet", "m_has_defuser", "m_has_bomb", "m_team"];
+const sameCard = (a, b) =>
+  a.isOnRightSide === b.isOnRightSide &&
+  CARD_FIELDS.every((k) => a.playerData[k] === b.playerData[k]) &&
+  JSON.stringify(a.playerData.m_weapons) === JSON.stringify(b.playerData.m_weapons);
+
+export default memo(PlayerCard, sameCard);

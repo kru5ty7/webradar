@@ -7,8 +7,10 @@ import { getLatency, Latency } from "./components/latency";
 import MaskedIcon from "./components/maskedicon";
 import EspOverlay from "./components/EspOverlay";
 import ColorField from "./components/ColorField";
+import RotationControl from "./components/RotationControl";
 import StatusPill from "./components/StatusPill";
 import { getLocalTeam } from "./utilities/utilities";
+import { useBotLink } from "./utilities/useBotLink";
 
 /* change this to '1' if you want to use offline (your own pc only) */
 const USE_LOCALHOST = 0;
@@ -60,6 +62,7 @@ const DEFAULT_SETTINGS = {
   showCallouts: true,
   zoom: 1,                // 1 = whole map
   followMe: false,        // keep the local player centred (needs zoom > 1)
+  mapRotation: {},        // degrees per map name (0/90/180/270)
   bombColor: "#ff4500",
   smokeColor: "#2c3138",  // smoke ring + (see-through) fill
   mollyColor: "#ff6a00",  // molly flames + range circle
@@ -124,7 +127,7 @@ const SMOKE_PRESETS = ["#2c3138","#5c636c","#9aa3ad","#e5e7eb","#00cfff"];
 const LEVEL_PRESETS = ["#ffffff","#ffdd00","#00cfff","#ff3df0","#a3ff00"];
 const MOLLY_PRESETS = ["#ff6a00","#ffb000","#ff2d2d","#ff3df0","#a3ff00"];
 
-const OverlaySettingsPopup = ({ settings, setSettings, onClose }) => {
+const OverlaySettingsPopup = ({ settings, setSettings, mapName, onClose }) => {
   const toggle = (key) => setSettings(s => ({ ...s, [key]: !s[key] }));
   const setVal  = (key, val) => setSettings(s => ({ ...s, [key]: val }));
 
@@ -169,6 +172,8 @@ const OverlaySettingsPopup = ({ settings, setSettings, onClose }) => {
             style={{ width:"100%", accentColor:"#4ade80", cursor:"pointer" }} />
         </div>
       ))}
+
+      <RotationControl mapName={mapName} settings={settings} onChange={setSettings} />
 
       {/* Toggles */}
       <div style={{ color: "rgba(255,255,255,0.35)", fontSize: 9, letterSpacing: "0.08em", padding: "4px 0 0" }}>PLAYERS</div>
@@ -342,6 +347,7 @@ const App = () => {
   const [bannerOpened, setBannerOpened] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [status, setStatus] = useState({ state: "connecting", detail: "Connecting to the radar helper" });
+  const bot = useBotLink();
 
   // Persist settings and sync auto-update preference to backend
   useEffect(() => {
@@ -500,6 +506,7 @@ const App = () => {
           <OverlaySettingsPopup
             settings={settings}
             setSettings={setSettings}
+            mapName={mapData?.name}
             onClose={() => setSettingsOpen(false)}
           />
         )}
@@ -521,6 +528,7 @@ const App = () => {
               grenades={grenades}
               dropped={dropped}
               settings={settings}
+              bot={bot}
             />
           ) : (
             <div style={{
@@ -540,8 +548,9 @@ const App = () => {
   return (
     <div className="w-screen h-screen flex flex-col"
       style={{
+        // No backdrop-filter: a full-screen blur is re-run by the GPU on every
+        // frame the radar moves, for a background that shows through at 5%.
         background: `radial-gradient(50% 50% at 50% 50%, rgba(20, 40, 55, 0.95) 0%, rgba(7, 20, 30, 0.95) 100%)`,
-        backdropFilter: `blur(7.5px)`,
       }}
     >
       <div className={`w-full h-full flex flex-col justify-center overflow-hidden relative`}>
@@ -575,6 +584,7 @@ const App = () => {
           value={averageLatency}
           settings={settings}
           setSettings={setSettings}
+          mapName={mapData?.name}
         />
 
         <div className={`flex items-center justify-evenly w-full h-full overflow-hidden`}>
@@ -583,7 +593,7 @@ const App = () => {
               .filter((player) => player.m_team == 2)
               .map((player) => (
                 <PlayerCard
-                  right={false}
+                  isOnRightSide={false}
                   key={player.m_idx}
                   playerData={player}
                 />
@@ -601,6 +611,7 @@ const App = () => {
               grenades={grenades}
               dropped={dropped}
               settings={settings}
+              bot={bot}
             />
           )) || (
             <div id="radar" className="relative flex items-center justify-center">
@@ -618,7 +629,7 @@ const App = () => {
               .filter((player) => player.m_team == 3)
               .map((player) => (
                 <PlayerCard
-                  right={true}
+                  isOnRightSide={true}
                   key={player.m_idx}
                   playerData={player}
                   settings={settings}

@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { getRadarPosition, teamEnum } from "../utilities/utilities";
+import { UPRIGHT } from "../utilities/rotation";
 
 const Bomb = ({ bombData, mapData, radarImage, localTeam, averageLatency, settings }) => {
   const radarPosition = getRadarPosition(mapData, bombData);
@@ -42,7 +43,7 @@ const Bomb = ({ bombData, mapData, radarImage, localTeam, averageLatency, settin
       style={{
         width:     `${scaledSize}vw`,
         height:    `${scaledSize}vw`,
-        transform: `translate(${radarImageTranslation.x}px, ${radarImageTranslation.y}px)`,
+        transform: `translate(${radarImageTranslation.x}px, ${radarImageTranslation.y}px) ${UPRIGHT}`,
         transition: `transform ${averageLatency}ms linear`,
         zIndex: 10,
       }}

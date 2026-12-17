@@ -1,4 +1,5 @@
 import { getRadarPosition } from "../utilities/utilities";
+import { UPRIGHT } from "../utilities/rotation";
 
 // Convert game units to rendered pixels:  units / (scale * 1024) * imgW
 const gameUnitsToPx = (units, scale, imgW) =>
@@ -176,7 +177,7 @@ const GrenadeLayer = ({ grenades, mapData, radarImage, settings }) => {
           return (
             <div key={key} style={{
               position: "absolute", left: 0, top: 0,
-              transform: `translate(${px}px, ${py}px) translate(-50%,-50%)`,
+              transform: `translate(${px}px, ${py}px) translate(-50%,-50%) ${UPRIGHT}`,
               pointerEvents: "none", zIndex: 2,
               display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
             }}>
@@ -233,7 +234,7 @@ const GrenadeLayer = ({ grenades, mapData, radarImage, settings }) => {
               {/* Centre badge */}
               <div style={{
                 position: "absolute", left: px, top: py,
-                transform: "translate(-50%,-50%)",
+                transform: `translate(-50%,-50%) ${UPRIGHT}`,
                 display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
                 zIndex: 4,
               }}>
@@ -250,7 +251,7 @@ const GrenadeLayer = ({ grenades, mapData, radarImage, settings }) => {
           return (
             <div key={key} style={{
               position: "absolute", left: 0, top: 0,
-              transform: `translate(${px}px, ${py}px) translate(-50%,-50%)`,
+              transform: `translate(${px}px, ${py}px) translate(-50%,-50%) ${UPRIGHT}`,
               pointerEvents: "none", zIndex: 2,
               display: "flex", flexDirection: "column", alignItems: "center",
             }}>
@@ -277,7 +278,7 @@ const GrenadeLayer = ({ grenades, mapData, radarImage, settings }) => {
           return (
             <div key={key} style={{
               position: "absolute", left: 0, top: 0,
-              transform: `translate(${px}px, ${py}px) translate(-50%,-50%)`,
+              transform: `translate(${px}px, ${py}px) translate(-50%,-50%) ${UPRIGHT}`,
               pointerEvents: "none", zIndex: 2,
               display: "flex", flexDirection: "column", alignItems: "center",
             }}>
@@ -306,7 +307,7 @@ const GrenadeLayer = ({ grenades, mapData, radarImage, settings }) => {
         return (
           <div key={key} style={{
             position: "absolute", left: 0, top: 0,
-            transform: `translate(${px}px, ${py}px) translate(-50%,-50%)`,
+            transform: `translate(${px}px, ${py}px) translate(-50%,-50%) ${UPRIGHT}`,
             pointerEvents: "none", zIndex: 2,
             display: "flex", flexDirection: "column", alignItems: "center",
           }}>

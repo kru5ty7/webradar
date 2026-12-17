@@ -1,5 +1,6 @@
 import ColorField from "./ColorField";
 import { useState } from "react";
+import RotationControl from "./RotationControl";
 
 const Toggle = ({ checked, onToggle, label }) => (
   <div
@@ -21,7 +22,7 @@ const Toggle = ({ checked, onToggle, label }) => (
   </div>
 );
 
-const SettingsButton = ({ settings, onSettingsChange }) => {
+const SettingsButton = ({ settings, onSettingsChange, mapName }) => {
   const [isOpen, setIsOpen] = useState(false);
   const toggle = (key) => onSettingsChange({ ...settings, [key]: !settings[key] });
 
@@ -43,6 +44,8 @@ const SettingsButton = ({ settings, onSettingsChange }) => {
           <h3 className="text-radar-primary text-lg font-semibold mb-4">Radar Settings</h3>
 
           <div className="space-y-3">
+            <RotationControl mapName={mapName} settings={settings} onChange={onSettingsChange} />
+
             {/* Dot size */}
             <div>
               <div className="flex justify-between items-center mb-2">

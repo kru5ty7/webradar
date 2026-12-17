@@ -3,6 +3,7 @@
 cs2_radar — combined CS2 memory reader + WebSocket server + HTTP static server.
 Double-click the compiled exe to start everything; a browser tab opens automatically.
 """
+import array
 import asyncio
 import ctypes
 import errno
@@ -360,7 +361,8 @@ def _setup_tailscale(cfg: dict) -> str | None:
 
 _FUNNEL_URL: str | None = None   # assigned in __main__ after _setup_tailscale()
 
-POLL_INTERVAL = 0.033  # ~30 Hz
+POLL_INTERVAL      = 0.033  # ~30 Hz while a browser is connected
+IDLE_POLL_INTERVAL = 0.5    # 2 Hz while nobody is connected
 CACHE_MAX_AGE = 3600
 DUMPER_BASE   = "https://raw.githubusercontent.com/a2x/cs2-dumper/main/output"
 
@@ -755,6 +757,8 @@ elif IS_LINUX:
         def _read_mem_file(self, address: int, size: int) -> bytes:
             if self._mem_fd is None:
                 self._mem_fd = os.open(f"/proc/{self.pid}/mem", os.O_RDONLY)
+            if not 0 < address < 0x8000_0000_0000_0000:
+                return bytes(size)   # pread can't take it; process_vm_readv gave zeros
             try:
                 data = os.pread(self._mem_fd, size, address)
             except PermissionError:
@@ -762,9 +766,15 @@ elif IS_LINUX:
             except OSError as exc:
                 if exc.errno in (errno.EPERM, errno.EACCES):
                     raise PermissionError(exc.errno, exc.strerror)
-                if exc.errno in (errno.ESRCH, errno.EINVAL, errno.EIO):
+                if exc.errno == errno.ESRCH:
+                    raise
+                if exc.errno in (errno.EINVAL, errno.EIO, errno.EFAULT):
                     return bytes(size)
                 raise
+            if not data and not os.path.exists(f"/proc/{self.pid}"):
+                # A dead process reads as EOF here, not as an error: raise like
+                # process_vm_readv's ESRCH so the main loop detaches at once.
+                raise OSError(errno.ESRCH, "process exited")
             return data.ljust(size, b"\x00")
 
         def _read(self, address: int, size: int) -> bytes:
@@ -772,6 +782,12 @@ elif IS_LINUX:
                 return bytes(size)
             if not self.pid:
                 raise OSError(errno.ESRCH, "process is not open")
+
+            # pread on /proc/<pid>/mem is one plain syscall; the ctypes
+            # process_vm_readv path costs ~4x as much per call in Python, and
+            # the radar makes thousands of small reads a second.
+            if self._mem_fd is not None:
+                return self._read_mem_file(address, size)
 
             if self._process_vm_readv is not None:
                 data = self._read_process_vm(address, size)
@@ -1187,6 +1203,7 @@ _PRIMARY_TYPES   = {2, 3, 4, 5, 6}   # smg, rifle, shotgun, sniper, mg
 _PISTOL_TYPE     = 1
 _MELEE_TYPES     = {0, 8}             # knife, taser
 _GRENADE_TYPE    = 9
+_DROPPED_TYPES   = {*_PRIMARY_TYPES, _PISTOL_TYPE, 8, _GRENADE_TYPE}   # 8=zeus
 
 _GRENADE_CLASS_TO_TYPE = {
     # Projectile classes (entities that fly through the air)
@@ -1365,6 +1382,10 @@ class CS2Reader:
         self._classinfo_charptr_mode = False  # True when name is char* at unk1+off2 (not ptr-to-string)
         self._use_designer_name      = False  # True when classinfo chain failed; use m_designerName instead
         self._last_classinfo_retry   = 0.0   # monotonic time of last _detect_classinfo_offsets() retry
+        self._cls_cache: dict[int, str] = {}   # CSchemaClassInfo* (or designer char*) -> class name
+        self._wdata_cache: dict[int, tuple[int, str]] = {}  # weapon VData* -> (m_WeaponType, m_szName)
+        self._map_name       = ""     # last map seen in /proc/<pid>/fd (Linux)
+        self._map_checked_at = -1e9   # monotonic time of that scan
 
     def _nv_off(self, name: str, fallback: int = 0) -> int:
         """Live-scanned schema offset by field name, else a fallback."""
@@ -1729,7 +1750,26 @@ class CS2Reader:
         entry_list = chunk_cache[chunk]
         if not entry_list:
             return 0
-        return self.mem.ptr(entry_list + self._entity_stride * (idx & 0x1FF))
+        # The whole 512-entry table is read in one go and kept for the frame
+        # (chunk_cache lives for one collect()): one read instead of 512. It is
+        # keyed by its base, so a caller that patches chunk_cache[chunk] still
+        # gets a fresh table.
+        table = chunk_cache.get(("t", chunk))
+        if table is None or table[0] != entry_list:
+            table = (entry_list, self._read_entity_table(entry_list))
+            chunk_cache[("t", chunk)] = table
+        return table[1][idx & 0x1FF]
+
+    def _read_entity_table(self, entry_list: int) -> list[int]:
+        """The 512 entity pointers of one entity-list chunk, each 0 unless it
+        passes the same check as Memory.ptr()."""
+        st = self._entity_stride
+        raw = self.mem._read(entry_list, st * 512)
+        if st % 8 == 0 and len(raw) == st * 512:
+            vals = array.array("Q", raw)[::st // 8]
+        else:
+            vals = [struct.unpack_from("<Q", raw, s * st)[0] for s in range(512)]
+        return [v if 0x1000 <= v < 0x7FFFFFFFFFFF else 0 for v in vals]
 
     def _linux_scan_entity_system(self) -> tuple[int, int, int]:
         """
@@ -2233,25 +2273,46 @@ class CS2Reader:
         return self._entity_ptr(idx, chunk_cache)
 
     def _class_name(self, entity_ptr: int) -> str:
-        """Resolve the schema class name for an entity."""
+        """Resolve the schema class name for an entity.
+
+        A class's CSchemaClassInfo (and a designer-name string) lives as long
+        as the process, so the name behind it is cached by that pointer: after
+        the first sighting an entity costs two reads instead of six to eight.
+        Empty results are not cached (they can be a half-loaded entity)."""
         off_pent = self._off("CEntityInstance", "m_pEntity", 0x10)
         identity = self.mem.ptr(entity_ptr + off_pent)
         if not identity:
-            return ""
-        # Check validity via m_Idx
-        m_idx = self.mem.u32(identity + _IDENTITY_IDX_OFF)
-        if (m_idx & ENT_ENTRY_MASK) == ENT_ENTRY_MASK:
             return ""
         # Designer-name mode: classinfo chain unavailable; read m_designerName directly.
         # m_designerName is a const char* — must dereference the pointer before cstring().
         if self._use_designer_name:
             off_designer = self._off("CEntityIdentity", "m_designerName", 32)
-            name_ptr = self.mem.ptr(identity + off_designer) if off_designer else 0
-            designer = self.mem.cstring(name_ptr) if name_ptr else ""
-            return _DESIGNER_TO_CLASS.get(designer, designer) if designer else ""
-        class_info = self.mem.ptr(identity + self._classinfo_id_off)
-        if not class_info:
+        else:
+            off_designer = self._classinfo_id_off
+        # m_Idx and the class pointer in one read
+        span = max(_IDENTITY_IDX_OFF + 4, off_designer + 8)
+        raw = self.mem._read(identity, span)
+        # Check validity via m_Idx
+        m_idx = struct.unpack_from("<I", raw, _IDENTITY_IDX_OFF)[0]
+        if (m_idx & ENT_ENTRY_MASK) == ENT_ENTRY_MASK:
             return ""
+        key = struct.unpack_from("<Q", raw, off_designer)[0]
+        if not 0x1000 <= key < 0x7FFFFFFFFFFF:
+            return ""
+        cached = self._cls_cache.get(key)
+        if cached is not None:
+            return cached
+        name = self._class_name_uncached(key)
+        if name:
+            self._cls_cache[key] = name
+        return name
+
+    def _class_name_uncached(self, class_info: int) -> str:
+        """Class name from a CSchemaClassInfo* (or, in designer-name mode, from
+        the m_designerName char*)."""
+        if self._use_designer_name:
+            designer = self.mem.cstring(class_info)
+            return _DESIGNER_TO_CLASS.get(designer, designer) if designer else ""
         unk1 = self.mem.ptr(class_info + self._classinfo_name1_off)
         if not unk1:
             return ""
@@ -2351,6 +2412,7 @@ class CS2Reader:
         pointer chain that ends in a std::string containing the class name.
         Updates self._classinfo_id_off / _name1_off / _name2_off on success.
         """
+        self._cls_cache.clear()   # keyed by the chain these offsets describe
         cache: dict[int, int] = {}
         ent = self._entity_ptr(0, cache)   # slot 0 = world entity, always present
         if not ent:
@@ -2505,6 +2567,17 @@ class CS2Reader:
         return self.mem.f32(base), self.mem.f32(base + 4), self.mem.f32(base + 8)
 
     # ── weapons ───────────────────────────────────────────────────────────────
+    def _weapon_info(self, wdata: int, off_wtype: int, off_wname: int) -> tuple[int, str]:
+        """(m_WeaponType, m_szName) of a weapon's VData. VData is one shared
+        record per weapon kind, so it is cached by address (cleared on map
+        change, when it may be reallocated)."""
+        info = self._wdata_cache.get(wdata)
+        if info is None:
+            info = (self.mem.u32(wdata + off_wtype), self.mem.string_field(wdata + off_wname))
+            if info[1]:
+                self._wdata_cache[wdata] = info
+        return info
+
     def _read_weapons(self, pawn_ptr: int, chunk_cache: dict) -> dict:
         weapons = {"m_primary": "", "m_secondary": "", "m_active": "",
                    "m_melee": [], "m_utilities": []}
@@ -2539,8 +2612,7 @@ class CS2Reader:
                 wdata = self.mem.ptr(w_ptr + off_subid + 0x08)
                 if not wdata:
                     continue
-                w_type = self.mem.u32(wdata + off_wtype)
-                wname  = self.mem.string_field(wdata + off_wname)
+                w_type, wname = self._weapon_info(wdata, off_wtype, off_wname)
                 if not wname:
                     continue
                 if wname.startswith("weapon_"):
@@ -2562,7 +2634,7 @@ class CS2Reader:
                 if aw_ptr:
                     wdata = self.mem.ptr(aw_ptr + off_subid + 0x08)
                     if wdata:
-                        aname = self.mem.string_field(wdata + off_wname)
+                        aname = self._weapon_info(wdata, off_wtype, off_wname)[1]
                         if aname.startswith("weapon_"):
                             aname = aname[7:]
                         weapons["m_active"] = aname
@@ -3298,9 +3370,8 @@ class CS2Reader:
                 if owner == INVALID_EHANDLE:
                     wdata = self.mem.ptr(ent + off_subid + 0x08)
                     if wdata:
-                        wtype = self.mem.u32(wdata + off_wtype)
-                        if wtype in {*_PRIMARY_TYPES, _PISTOL_TYPE, 8, _GRENADE_TYPE}:  # 8=zeus
-                            wname = self.mem.string_field(wdata + off_wname)
+                        wtype, wname = self._weapon_info(wdata, off_wtype, off_wname)
+                        if wtype in _DROPPED_TYPES:
                             if wname and wname.startswith("weapon_"):
                                 x, y, _ = self._origin(ent)
                                 if x or y:
@@ -3665,9 +3736,17 @@ class CS2Reader:
 
     def _get_map_name(self) -> str:
         if IS_LINUX:
-            name = self._linux_map_from_fds()
-            if name:
-                return name
+            # Listing /proc/<pid>/fd means a readlink per open file (~600 for
+            # CS2); the map only changes on a level load, so look every 2 s.
+            now = time.monotonic()
+            if now - self._map_checked_at >= 2.0:
+                self._map_checked_at = now
+                name = self._linux_map_from_fds()
+                if name != self._map_name:
+                    self._wdata_cache.clear()   # weapon VData is per level
+                self._map_name = name
+            if self._map_name:
+                return self._map_name
         if not self.gvars:
             return "invalid"
         char_ptr = self.mem.ptr(self.gvars + (_LINUX_MAP_NAME_OFF if IS_LINUX else _MAP_NAME_OFF))
@@ -3994,6 +4073,17 @@ def _check_for_update(config: dict) -> None:
 
 # ── connected browser clients ─────────────────────────────────────────────────
 _clients: set = set()
+
+
+def _dumps_payload(data: dict) -> str:
+    """JSON for a payload. NaN/Infinity from a torn memory read would make
+    invalid JSON; walking every value each frame to catch them is the slow
+    part, so dump first and only sanitize when one of those tokens shows up
+    (a player name containing "NaN" just takes the slow path)."""
+    s = json.dumps(data)
+    if "NaN" in s or "Infinity" in s:
+        s = json.dumps(_json_sanitize(data), allow_nan=False)
+    return s
 
 
 def _json_sanitize(value):
@@ -4616,6 +4706,11 @@ def _ensure_firewall_rules():
 async def _run_async():
     global _refresh_requested
     cfg = load_config()
+    # config.json "poll_hz" (5-60, default 30): lower it on a slow machine.
+    try:
+        poll_interval = 1.0 / min(60.0, max(5.0, float(cfg.get("poll_hz") or 30)))
+    except (TypeError, ValueError):
+        poll_interval = POLL_INTERVAL
     steam_id = _resolve_steam_id(cfg)
     _ensure_firewall_rules()
     offsets = load_offsets()
@@ -4646,6 +4741,7 @@ async def _run_async():
             webbrowser.open(f"http://localhost:{HTTP_PORT}")
 
         _last_map = None
+        _last_payload, _last_payload_at = "", 0.0
         _none_streak = 0          # consecutive collect() → None frames
         _last_good_data = 0.0     # time of last successful broadcast
 
@@ -4767,7 +4863,7 @@ async def _run_async():
                     continue
                 _setup_failures = 0
                 reader = r
-                log.info("reader ready — watching entity list at 10 Hz")
+                log.info("reader ready — watching entity list at %.0f Hz", 1.0 / poll_interval)
 
             # ── collect + broadcast ───────────────────────────────────────────
             try:
@@ -4799,7 +4895,13 @@ async def _run_async():
                         await loop.run_in_executor(None, extractor.ensure, map_name)
                     _set_status(*_payload_status(data))
                     data["m_status"] = {"state": _status["state"], "detail": _status["detail"]}
-                    await _broadcast(json.dumps(_json_sanitize(data), allow_nan=False))
+                    payload = _dumps_payload(data)
+                    now_s = time.monotonic()
+                    # A paused or frozen game repeats the same frame: send it
+                    # again only once a second (for clients that just joined).
+                    if payload != _last_payload or now_s - _last_payload_at >= 1.0:
+                        _last_payload, _last_payload_at = payload, now_s
+                        await _broadcast(payload)
             except OSError as exc:
                 log.warning("CS2 process lost (%s) — detaching", exc)
                 _set_status("no_game", "Lost the CS2 process, waiting for it to restart")
@@ -4809,7 +4911,8 @@ async def _run_async():
             except Exception as exc:
                 log.error("unexpected error in collect/send: %s", exc, exc_info=True)
 
-            await asyncio.sleep(POLL_INTERVAL)
+            # Nobody watching: keep tracking the game, at a fraction of the rate.
+            await asyncio.sleep(poll_interval if _clients else IDLE_POLL_INTERVAL)
 
 
 def run(overlay: bool = False, esp: bool = False):

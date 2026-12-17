@@ -59,7 +59,7 @@ Entry: `webapp/src/app.jsx`
 - `PlayerCard` — sidebar card (health, weapons, armor) shown on lg+ screens
 - `Latency` — ping display + settings panel trigger
 
-Settings are persisted to `localStorage` under key `radarSettings` and merged over `DEFAULT_SETTINGS` in `app.jsx`. Notable ones: PLAYERS group (`showAllies`, `showAllyNames`, `showEnemyNames`, `showEnemyHeightMarker`, `showAllyHeightMarker`), utility display (`showUtilCircle`/`Name`/`Emoji`), `zoom` (1–4) and `followMe` (centre the local player). Height marker: a ▲/▼ on any player at least `heightMarkerThreshold` units (default 48; a boosted player is ~54–72) above/below the local player, or on the other level of a stacked map (`getHeightRelation`); size and colour via `heightMarkerScale`/`heightMarkerColor`. Ally/enemy colour is measured against `getLocalTeam()` (the local player's own team) so a team switch can't invert it. `set_auto_update` is sent to the helper only when `autoUpdate` changes. Settings UI exists twice: `SettingsButton.jsx` (browser) and the popup in `app.jsx` (minimap) — keep them in step.
+Settings are persisted to `localStorage` under key `radarSettings` and merged over `DEFAULT_SETTINGS` in `app.jsx`. Notable ones: PLAYERS group (`showAllies`, `showAllyNames`, `showEnemyNames`, `showEnemyHeightMarker`, `showAllyHeightMarker`), utility display (`showUtilCircle`/`Name`/`Emoji`), `zoom` (1–4) and `followMe` (centre the local player). `mapRotation` (`{ <map>: 0|90|180|270 }`, clockwise) turns the radar per map: `Radar` rotates a layer outside the zoom layer, so markers, zoom and Follow Me keep working in unturned coordinates; anything with text must end its `transform` with `UPRIGHT` (`utilities/rotation.js`), and screen clicks go back through `unrotate`. Height marker: a ▲/▼ on any player at least `heightMarkerThreshold` units (default 48; a boosted player is ~54–72) above/below the local player, or on the other level of a stacked map (`getHeightRelation`); size and colour via `heightMarkerScale`/`heightMarkerColor`. Ally/enemy colour is measured against `getLocalTeam()` (the local player's own team) so a team switch can't invert it. `set_auto_update` is sent to the helper only when `autoUpdate` changes. Settings UI exists twice: `SettingsButton.jsx` (browser) and the popup in `app.jsx` (minimap) — keep them in step.
 
 ## helper (Python memory reader)
 
@@ -68,7 +68,7 @@ Settings are persisted to `localStorage` under key `radarSettings` and merged ov
 **How it works:**
 1. On first run it fetches current offsets from [a2x/cs2-dumper](https://github.com/a2x/cs2-dumper) and caches them in `offsets_cache.json`. The cache stays valid while `client.dll` is older than it; only if the DLL can't be found does a 1-hour TTL apply. The Windows fork also invalidates the cache when the game build changes.
 2. Opens CS2 process via `ReadProcessMemory` (requires admin or a process with a handle CS2 already has).
-3. Walks the entity list at 10 Hz, builds the JSON payload, and serves it on `ws://HOST:22006/cs2_webradar`.
+3. Walks the entity list at `poll_hz` (default 30 Hz, 2 Hz while no browser is connected), builds the JSON payload, and serves it on `ws://HOST:22006/cs2_webradar`.
 
 **Run:**
 ```bat
@@ -79,13 +79,19 @@ pip install -r requirements.txt
 python src/main.py
 ```
 
-**Config:** `config.json` next to the script/exe (`m_use_localhost`, `m_local_ip`, `steam_id`, `auto_update`). Created automatically on first run; not tracked in git.
+**Config:** `config.json` next to the script/exe (`m_use_localhost`, `m_local_ip`, `steam_id`, `auto_update`, `poll_hz`: 5–60, default 30). Created automatically on first run; not tracked in git.
 
 **Offset updates:** use the status pill's "Refresh offsets" button (WebSocket `refresh_offsets`, 30 s cooldown) or delete `offsets_cache.json` to force a fresh fetch. On Linux the a2x offsets are Windows-only for globals and fields, so the helper patches them with a local ELF scan and a field baseline.
 
 **WebSocket access control:** the helper rejects connections whose `Host` is not localhost, an IP, `*.ts.net` or listed in `config.json` `allowed_hosts` (DNS rebinding), and browser connections whose `Origin` host differs from `Host` (other websites). This also covers the HTTP server's `/cs2_webradar` proxy. `set_auto_update` and `refresh_offsets` are honoured only from this machine unless `allow_remote_control` is true. ngrok or custom domains must be added to `allowed_hosts`.
 
 **Dependencies:** `requirements.txt` (`websockets`, `pywebview`, `Pillow`, `lz4`, `vpk`); memory access uses stdlib `ctypes`.
+
+## bot (route planner, `bot/`)
+
+For custom games with friends on a private server (`-insecure`), never matchmaking. It only plans for now: it presses no keys. `bot/run.sh` (needs the helper running) reads the helper feed at `ws://127.0.0.1:22006/cs2_webradar` and serves plans on `ws://127.0.0.1:22007/cs2_bot` (this machine only; pages from other sites are refused, same checks as the helper). In the webapp, **Shift+click** a spot on the radar and the bot sends back a route (drawn as a dashed line with the target marked); **Shift+right-click** cancels. Messages: webapp → bot `{type: "set_target", x, y}` (world units) / `{type: "clear_target"}`; bot → webapp `{type: "plan", map, area, state, me, target, path[]}`.
+
+Routes come from a grid built off the radar images (`mapgrid.py`: black/transparent = wall, 4 px per cell; Rush arenas via `rooms`), A* in `pathfind.py`, decisions in `brain.py`, sockets in `server.py`. Limits: props such as crates look like floor on the radar, and stacked maps (nuke, vertigo) only get their upper level. Tests: `cd bot && python -m unittest discover -s tests -t .`. The webapp side is `useBotLink.js`, `bot.js`, `BotLayer.jsx` and the click handler in `radar.jsx`.
 
 ## Development Commands
 

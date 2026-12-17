@@ -1,4 +1,5 @@
 import { getRadarPosition } from "../utilities/utilities";
+import { UPRIGHT } from "../utilities/rotation";
 
 // ── weapon registry ────────────────────────────────────────────────────────────
 // Each entry: [label, tier]
@@ -112,7 +113,7 @@ const DroppedItemLayer = ({ items, mapData, radarImage, settings }) => {
               position:      "absolute",
               left:          0,
               top:           0,
-              transform:     `translate(${px}px, ${py}px) translate(-50%, -50%)`,
+              transform:     `translate(${px}px, ${py}px) translate(-50%, -50%) ${UPRIGHT}`,
               pointerEvents: "none",
               zIndex:        2,
               opacity,

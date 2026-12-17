@@ -1,5 +1,6 @@
 import { useRef, useState, useEffect } from "react";
 import { getRadarPosition, playerColors } from "../utilities/utilities";
+import { UPRIGHT } from "../utilities/rotation";
 
 
 let playerRotations = [];
@@ -71,38 +72,41 @@ const Player = ({ playerData, mapData, radarImage, localTeam, averageLatency, se
         zIndex: `${(playerData.m_is_dead && `0`) || `1`}`,
       }}
     >
-      {/* Name above the dot — outside masked/rotating container. Enemies and
-          teammates (you included) have separate toggles. */}
-      {(isAlly
-        ? (settings.showAllyNames ?? false)
-        : (settings.showEnemyNames ?? true)) && (
-        <div className="absolute bottom-full left-1/2 -translate-x-1/2 -translate-y-1 text-center" style={{ whiteSpace: "nowrap", zIndex: 10 }}>
-          <span className="text-xs text-white" style={{ textShadow: "0 0 3px #000, 0 0 3px #000" }}>
-            {playerData.m_name}
-          </span>
-        </div>
-      )}
+      {/* Name and marker stay upright and above the dot however the map is turned. */}
+      <div className="absolute inset-0" style={{ transform: UPRIGHT, zIndex: 10, pointerEvents: "none" }}>
+        {/* Name above the dot — outside masked/rotating container. Enemies and
+            teammates (you included) have separate toggles. */}
+        {(isAlly
+          ? (settings.showAllyNames ?? false)
+          : (settings.showEnemyNames ?? true)) && (
+          <div className="absolute bottom-full left-1/2 -translate-x-1/2 -translate-y-1 text-center" style={{ whiteSpace: "nowrap", zIndex: 10 }}>
+            <span className="text-xs text-white" style={{ textShadow: "0 0 3px #000, 0 0 3px #000" }}>
+              {playerData.m_name}
+            </span>
+          </div>
+        )}
 
-      {/* Stacked maps: ▲ / ▼ when this player is higher / lower than you (other level, boost, high ground); ally / enemy toggles. */}
-      {heightMarker && !playerData.m_is_dead && (isAlly ? (settings.showAllyHeightMarker ?? true) : (settings.showEnemyHeightMarker ?? true)) && (
-        <div
-          className="absolute"
-          style={{
-            left: "100%", top: 0, transform: "translate(-20%, -70%)",
-            fontSize: `${scaledSize * 0.9 * (settings.heightMarkerScale ?? 1)}px`,
-            lineHeight: 1, fontWeight: 700, pointerEvents: "none", zIndex: 10,
-            color: settings.heightMarkerColor ?? "#ffffff",
-            textShadow: "0 0 2px #000, 0 0 2px #000, 0 0 3px #000",
-          }}
-        >
-          {heightMarker === "above" ? "▲" : "▼"}
-        </div>
-      )}
+        {/* Stacked maps: ▲ / ▼ when this player is higher / lower than you (other level, boost, high ground); ally / enemy toggles. */}
+        {heightMarker && !playerData.m_is_dead && (isAlly ? (settings.showAllyHeightMarker ?? true) : (settings.showEnemyHeightMarker ?? true)) && (
+          <div
+            className="absolute"
+            style={{
+              left: "100%", top: 0, transform: "translate(-20%, -70%)",
+              fontSize: `${scaledSize * 0.9 * (settings.heightMarkerScale ?? 1)}px`,
+              lineHeight: 1, fontWeight: 700, pointerEvents: "none", zIndex: 10,
+              color: settings.heightMarkerColor ?? "#ffffff",
+              textShadow: "0 0 2px #000, 0 0 2px #000, 0 0 3px #000",
+            }}
+          >
+            {heightMarker === "above" ? "▲" : "▼"}
+          </div>
+        )}
+      </div>
 
       {/* Rotating container — WebkitMask lives here for death cross */}
       <div
         style={{
-          transform: `rotate(${(playerData.m_is_dead && `0`) || playerRotation}deg)`,
+          transform: playerData.m_is_dead ? UPRIGHT : `rotate(${playerRotation}deg)`,
           width: `${scaledSize}px`,
           height: `${scaledSize}px`,
           transition: `transform ${averageLatency}ms linear`,
@@ -117,7 +121,8 @@ const Player = ({ playerData, mapData, radarImage, localTeam, averageLatency, se
             backgroundColor: playerData.m_team == localTeam ? `#4ade80` : `#ef4444`,
             opacity: `${(playerData.m_is_dead && `0.8`) || (invalidPosition && `0`) || `1`}`,
             border: playerData.m_team == localTeam ? `2px solid #22c55e` : `2px solid #dc2626`,
-            filter: `drop-shadow(0 0 4px ${playerData.m_team == localTeam ? `#4ade80` : `#ef4444`})`,
+            // box-shadow follows the rounded shape like drop-shadow did, without a filter pass per dot
+            boxShadow: `0 0 4px ${playerData.m_team == localTeam ? `#4ade80` : `#ef4444`}`,
           }}
         />
 

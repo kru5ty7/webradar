@@ -1,6 +1,9 @@
 import { useMemo, useState } from "react";
 import { getRadarPosition, getHeightRelation, isLowerLevel } from "../utilities/utilities";
 import { getRadarView, isShown } from "../utilities/rooms";
+import { radarToWorld } from "../utilities/bot";
+import { getRotation, unrotate } from "../utilities/rotation";
+import BotLayer, { BotStatus } from "./BotLayer";
 import Player from "./player";
 import Bomb from "./bomb";
 import GrenadeLayer from "./GrenadeLayer";
@@ -16,7 +19,8 @@ const Radar = ({
   bombData,
   grenades,
   dropped,
-  settings
+  settings,
+  bot
 }) => {
   // Callback ref — triggers a re-render when the img element mounts,
   // so child components receive the actual DOM element (not null).
@@ -65,9 +69,31 @@ const Radar = ({
   tx = Math.min(0, Math.max(w - w * zoom, tx));
   ty = Math.min(0, Math.max(h - h * zoom, ty));
   const zoomed = zoom > 1;
+  // Turned about the middle, outside the zoom layer: zoom, Follow Me and every
+  // marker keep working in unturned map coordinates.
+  const rotation = getRotation(settings, mapData?.name);
+
+  // Shift+click sends the bot to that spot, Shift+right-click calls it off.
+  const onBotClick = (e) => {
+    if (!bot || !e.shiftKey || !imgEl) return;
+    const rect = imgEl.getBoundingClientRect();   // follows zoom and quarter turns
+    const [fx, fy] = unrotate((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height, rotation);
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+    e.preventDefault();
+    if (e.type === "contextmenu") bot.clearTarget();
+    else bot.setTarget(...Object.values(radarToWorld(viewData, fx, fy)));
+  };
 
   return (
-    <div id="radar" className="relative h-full aspect-square" style={{ overflow: zoomed ? "hidden" : "visible" }}>
+    <div id="radar" className="relative h-full aspect-square" style={{ overflow: zoomed ? "hidden" : "visible" }}
+      onClick={onBotClick} onContextMenu={onBotClick}>
+      <div
+        style={{
+          position: "absolute", inset: 0, transformOrigin: "50% 50%",
+          transform: rotation ? `rotate(${rotation}deg)` : "none",
+          "--map-unrotate": `${-rotation}deg`,
+        }}
+      >
       <div
         style={{
           position: "absolute", inset: 0, transformOrigin: "0 0",
@@ -79,9 +105,12 @@ const Radar = ({
 
       <CalloutLayer
         mapName={mapData?.name}
-        radarImage={radarImageEl}
+        width={w}
+        height={h}
         enabled={settings?.showCallouts ?? true}
       />
+
+      <BotLayer plan={bot?.plan} mapData={viewData} radarImage={radarImageEl} />
 
       {/* Keyed by arena: a new one starts fresh instead of reusing death spots
           or sliding dots across from the old coordinates. */}
@@ -124,6 +153,8 @@ const Radar = ({
         settings={settings}
       />
       </div>
+      </div>
+      <BotStatus plan={bot?.plan} mapData={viewData} />
     </div>
   );
 };

@@ -1,28 +1,26 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
+import { UPRIGHT } from "../utilities/rotation";
 
 // Callouts are bundled locally in public/data/{map}/callouts.json
 
-const CalloutLayer = ({ mapName, radarImage, enabled = true }) => {
-  if (!enabled) return null;
+// Memoised on its props, which change only with the map, the radar size or the
+// toggle: the labels are not rebuilt on every game frame. Size comes in as
+// width/height (not read off the image) so a resize still re-renders it.
+const CalloutLayer = ({ mapName, width: w, height: h, enabled = true }) => {
   const [callouts, setCallouts] = useState([]);
 
   useEffect(() => {
-    if (!mapName) return;
+    if (!mapName || !enabled) return;
     setCallouts([]);
     fetch(`./data/${mapName}/callouts.json`)
       .then((r) => r.json())
       .then((data) => setCallouts(data.callouts || []))
       .catch(() => setCallouts([])); // map not supported, silently hide
-  }, [mapName]);
+  }, [mapName, enabled]);
 
-  if (!radarImage || callouts.length === 0) return null;
-
-  // Use offsetWidth/offsetHeight — gives size relative to element itself,
-  // which is what we need for absolute positioning inside the radar div.
-  const w = radarImage.offsetWidth;
-  const h = radarImage.offsetHeight;
-
-  if (!w || !h) return null;
+  // Hooks above run on every render; returning before them would break React's
+  // hook order when the toggle is flipped.
+  if (!enabled || callouts.length === 0 || !w || !h) return null;
 
   return (
     <>
@@ -33,7 +31,7 @@ const CalloutLayer = ({ mapName, radarImage, enabled = true }) => {
             position: "absolute",
             left: w * c.x,
             top: h * c.y,
-            transform: "translate(-50%, -50%)",
+            transform: `translate(-50%, -50%) ${UPRIGHT}`,
             pointerEvents: "none",
             zIndex: 20,
           }}
@@ -60,5 +58,5 @@ const CalloutLayer = ({ mapName, radarImage, enabled = true }) => {
   );
 };
 
-export default CalloutLayer;
+export default memo(CalloutLayer);
 
